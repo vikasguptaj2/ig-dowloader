@@ -76,6 +76,7 @@ const AUTO_DOWNLOAD_STORAGE_KEY = "downflow:auto-download";
 const RESOLVE_CACHE_STORAGE_KEY = "downflow:resolve-cache:v2";
 const RESOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const RESOLVE_CACHE_MAX_ENTRIES = 8;
+const DOWNLOAD_REFRESH_DELAY_MS = 10_000;
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
 const DEVICE_DOWNLOAD_CAPABILITY = "downflow-device-download-v1";
 const ICON_PATHS = {
@@ -420,17 +421,33 @@ async function fetchMediaBlob(media: MediaItem, onProgress: DownloadProgressCall
   return readResponseBlob(directResponse, onProgress);
 }
 
-function isTwitterVideoUrl(value: string) {
+function isStreamableVideoUrl(value: string) {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "video.twimg.com";
+    const hostname = url.hostname.toLowerCase();
+    return (
+      url.protocol === "https:" &&
+      (hostname === "video.twimg.com" ||
+        hostname.endsWith(".cdninstagram.com") ||
+        hostname.endsWith(".fbcdn.net"))
+    );
   } catch {
     return false;
   }
 }
 
 async function supportsDeviceDownloadStream() {
-  const controller = navigator.serviceWorker?.controller;
+  if (!("serviceWorker" in navigator)) return false;
+
+  let controller = navigator.serviceWorker.controller;
+  if (!controller) {
+    try {
+      await navigator.serviceWorker.ready;
+      controller = navigator.serviceWorker.controller;
+    } catch {
+      return false;
+    }
+  }
   if (!controller) return false;
 
   return new Promise<boolean>((resolve) => {
@@ -454,7 +471,7 @@ async function supportsDeviceDownloadStream() {
 }
 
 async function startDeviceDownload(media: MediaItem, fileName: string) {
-  if (media.type !== "video" || !isTwitterVideoUrl(media.url)) return false;
+  if (media.type !== "video" || !isStreamableVideoUrl(media.url)) return false;
   if (!(await supportsDeviceDownloadStream())) return false;
 
   const sourceCheck = await fetch(media.url, {
@@ -540,6 +557,8 @@ export default function Home() {
   const shareCloseRef = useRef<number | null>(null);
   const shareWakeLockRef = useRef<WakeLockSentinel | null>(null);
   const sharedLookupRef = useRef("");
+  const refreshAfterDownloadRef = useRef<number | null>(null);
+  const refreshDeadlineRef = useRef<number | null>(null);
 
   const releaseShareWakeLock = useCallback(() => {
     const wakeLock = shareWakeLockRef.current;
@@ -558,6 +577,43 @@ export default function Home() {
     }
   }, []);
 
+  const scheduleDownloadRefresh = useCallback(() => {
+    if (refreshAfterDownloadRef.current) {
+      window.clearTimeout(refreshAfterDownloadRef.current);
+    }
+
+    const deadline = Date.now() + DOWNLOAD_REFRESH_DELAY_MS;
+    refreshDeadlineRef.current = deadline;
+
+    const refreshWhenDue = () => {
+      const remaining = deadline - Date.now();
+      if (remaining > 0) {
+        refreshAfterDownloadRef.current = window.setTimeout(
+          refreshWhenDue,
+          Math.min(remaining, 1_000),
+        );
+        return;
+      }
+
+      refreshAfterDownloadRef.current = null;
+      refreshDeadlineRef.current = null;
+      window.location.reload();
+    };
+
+    refreshAfterDownloadRef.current = window.setTimeout(
+      refreshWhenDue,
+      DOWNLOAD_REFRESH_DELAY_MS,
+    );
+  }, []);
+
+  const cancelDownloadRefresh = useCallback(() => {
+    if (refreshAfterDownloadRef.current) {
+      window.clearTimeout(refreshAfterDownloadRef.current);
+    }
+    refreshAfterDownloadRef.current = null;
+    refreshDeadlineRef.current = null;
+  }, []);
+
   useEffect(() => {
     try {
       setAutoDownloadEnabled(window.localStorage.getItem(AUTO_DOWNLOAD_STORAGE_KEY) === "true");
@@ -571,11 +627,7 @@ export default function Home() {
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
 
-    const timeoutId = window.setTimeout(() => {
-      void navigator.serviceWorker.register("/sw.js", { scope: "/" });
-    }, 1500);
-
-    return () => window.clearTimeout(timeoutId);
+    void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -586,20 +638,31 @@ export default function Home() {
       pendingDownloadsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
       if (progressResetRef.current) window.clearTimeout(progressResetRef.current);
       if (shareCloseRef.current) window.clearTimeout(shareCloseRef.current);
+      cancelDownloadRefresh();
       releaseShareWakeLock();
     };
-  }, [releaseShareWakeLock]);
+  }, [cancelDownloadRefresh, releaseShareWakeLock]);
 
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible" && isShareLaunch && !shareDownloadComplete) {
+      const downloadActive =
+        downloadProgress?.phase === "downloading" || downloadProgress?.phase === "preparing";
+      if (document.visibilityState === "visible" && downloadActive) {
         void acquireShareWakeLock();
+      }
+      if (
+        document.visibilityState === "visible" &&
+        refreshDeadlineRef.current &&
+        Date.now() >= refreshDeadlineRef.current
+      ) {
+        cancelDownloadRefresh();
+        window.location.reload();
       }
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-  }, [acquireShareWakeLock, isShareLaunch, shareDownloadComplete]);
+  }, [acquireShareWakeLock, cancelDownloadRefresh, downloadProgress?.phase]);
 
   const downloadMedia = useCallback(
     async (
@@ -637,6 +700,11 @@ export default function Home() {
             progressResetRef.current = null;
           }, 1400);
         }
+
+        if (!isBatch) {
+          releaseShareWakeLock();
+          scheduleDownloadRefresh();
+        }
       };
 
       setItemDownloadProgress((previous) => ({
@@ -650,6 +718,7 @@ export default function Home() {
         phase: "downloading",
         indeterminate: true,
       });
+      void acquireShareWakeLock();
 
       try {
         if (await startDeviceDownload(media, fileName)) {
@@ -711,6 +780,7 @@ export default function Home() {
         markComplete();
         return true;
       } catch {
+        if (!isBatch) releaseShareWakeLock();
         setDownloadMessage("The browser blocked this download. Keep the app open and try again.");
         setItemDownloadProgress((previous) => {
           const next = { ...previous };
@@ -721,7 +791,7 @@ export default function Home() {
         return false;
       }
     },
-    [],
+    [acquireShareWakeLock, releaseShareWakeLock, scheduleDownloadRefresh],
   );
 
   const queueDownloads = useCallback(
@@ -740,6 +810,7 @@ export default function Home() {
         phase: "downloading",
         indeterminate: true,
       });
+      void acquireShareWakeLock();
 
       const downloadNext = async (index: number) => {
         if (downloadSequenceRef.current !== sequence || !media[index]) return;
@@ -752,6 +823,8 @@ export default function Home() {
           setDownloadMessage(
             allSaved ? "Downloads complete." : "Some sources opened directly.",
           );
+          releaseShareWakeLock();
+          if (allSaved) scheduleDownloadRefresh();
           return;
         }
 
@@ -763,7 +836,7 @@ export default function Home() {
 
       void downloadNext(0);
     },
-    [downloadMedia],
+    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock, scheduleDownloadRefresh],
   );
 
   const handoffShareDownloads = useCallback(
@@ -808,6 +881,7 @@ export default function Home() {
 
         setDownloadMessage("Downloads saved on this device.");
         setShareDownloadComplete(true);
+        scheduleDownloadRefresh();
 
         if (shareCloseRef.current) window.clearTimeout(shareCloseRef.current);
         shareCloseRef.current = window.setTimeout(() => {
@@ -824,7 +898,7 @@ export default function Home() {
 
       void handoffNext(0);
     },
-    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock],
+    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock, scheduleDownloadRefresh],
   );
 
   const resolveUrl = useCallback(
@@ -844,6 +918,8 @@ export default function Home() {
       downloadSequenceRef.current += 1;
       pendingDownloadsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
       pendingDownloadsRef.current = [];
+      cancelDownloadRefresh();
+      releaseShareWakeLock();
       const controller = new AbortController();
       requestRef.current = controller;
       if (progressResetRef.current) {
@@ -895,7 +971,14 @@ export default function Home() {
         setErrorMessage(error instanceof Error ? error.message : "That link could not be read.");
       }
     },
-    [autoDownloadEnabled, autoDownloadPreferenceReady, handoffShareDownloads, queueDownloads],
+    [
+      autoDownloadEnabled,
+      autoDownloadPreferenceReady,
+      cancelDownloadRefresh,
+      handoffShareDownloads,
+      queueDownloads,
+      releaseShareWakeLock,
+    ],
   );
 
   useEffect(() => {
@@ -954,6 +1037,7 @@ export default function Home() {
       window.clearTimeout(progressResetRef.current);
       progressResetRef.current = null;
     }
+    cancelDownloadRefresh();
     if (shareCloseRef.current) {
       window.clearTimeout(shareCloseRef.current);
       shareCloseRef.current = null;
@@ -970,7 +1054,7 @@ export default function Home() {
     setIsShareLaunch(false);
     setViewState("idle");
     inputRef.current?.focus();
-  }, [releaseShareWakeLock]);
+  }, [cancelDownloadRefresh, releaseShareWakeLock]);
 
   const toggleAutoDownload = () => {
     setAutoDownloadEnabled((previous) => {

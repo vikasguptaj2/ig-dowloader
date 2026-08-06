@@ -1,6 +1,7 @@
-const SHELL_CACHE = "download-images-shell-v6";
+const SHELL_CACHE = "download-images-shell-v7";
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
 const DEVICE_DOWNLOAD_CAPABILITY = "downflow-device-download-v1";
+const STREAMABLE_VIDEO_HOSTS = ["video.twimg.com"];
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
@@ -47,6 +48,15 @@ function sanitizeDownloadFileName(value) {
   return sanitized || "video.mp4";
 }
 
+function isStreamableVideoSource(sourceUrl) {
+  const hostname = sourceUrl.hostname.toLowerCase();
+  return (
+    STREAMABLE_VIDEO_HOSTS.includes(hostname) ||
+    hostname.endsWith(".cdninstagram.com") ||
+    hostname.endsWith(".fbcdn.net")
+  );
+}
+
 async function fetchDownloadSource(sourceUrl, range) {
   let lastError;
 
@@ -82,7 +92,7 @@ async function streamDeviceDownload(request, requestUrl) {
   try {
     const rawSource = requestUrl.searchParams.get("source");
     const sourceUrl = new URL(rawSource ?? "");
-    if (sourceUrl.protocol !== "https:" || sourceUrl.hostname !== "video.twimg.com") {
+    if (sourceUrl.protocol !== "https:" || !isStreamableVideoSource(sourceUrl)) {
       return new Response("Unsupported download source.", { status: 400 });
     }
 
