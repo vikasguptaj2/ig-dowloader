@@ -60,6 +60,11 @@ type ResolveCacheEntry = {
   result: ResolveResult;
 };
 
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+
 const SUPPORTED_HOSTS = new Set([
   "instagram.com",
   "www.instagram.com",
@@ -73,6 +78,7 @@ const SUPPORTED_HOSTS = new Set([
   "m.twitter.com",
 ]);
 const AUTO_DOWNLOAD_STORAGE_KEY = "downflow:auto-download";
+const INSTALL_COMPLETED_STORAGE_KEY = "downflow:install-completed";
 const RESOLVE_CACHE_STORAGE_KEY = "downflow:resolve-cache:v2";
 const RESOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const RESOLVE_CACHE_MAX_ENTRIES = 8;
@@ -136,6 +142,19 @@ function PlatformMark({ platform }: { platform: ResolveResult["platform"] | null
   }
 
   return <Icon className="field-icon" name="link" size={18} />;
+}
+
+function BrandPlatformMarks() {
+  return (
+    <span className="brand-marks" aria-hidden="true">
+      <span className="brand-app-icon brand-app-instagram">
+        <PlatformMark platform="instagram" />
+      </span>
+      <span className="brand-app-icon brand-app-twitter">
+        <PlatformMark platform="twitter" />
+      </span>
+    </span>
+  );
 }
 
 function detectPlatform(value: string): ResolveResult["platform"] | null {
@@ -442,7 +461,13 @@ async function supportsDeviceDownloadStream() {
   let controller = navigator.serviceWorker.controller;
   if (!controller) {
     try {
-      await navigator.serviceWorker.ready;
+      const registration = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<ServiceWorkerRegistration | null>((resolve) => {
+          window.setTimeout(() => resolve(null), 1_200);
+        }),
+      ]);
+      if (!registration) return false;
       controller = navigator.serviceWorker.controller;
     } catch {
       return false;
@@ -547,6 +572,10 @@ export default function Home() {
   const [autoDownloadPreferenceReady, setAutoDownloadPreferenceReady] = useState(false);
   const [shareDownloadComplete, setShareDownloadComplete] = useState(false);
   const [isShareLaunch, setIsShareLaunch] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
+  const [installHelpVisible, setInstallHelpVisible] = useState(false);
   const debounceRef = useRef<number | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const lastLookupRef = useRef("");
@@ -622,6 +651,47 @@ export default function Home() {
     } finally {
       setAutoDownloadPreferenceReady(true);
     }
+  }, []);
+
+  useEffect(() => {
+    const displayModeQuery = window.matchMedia("(display-mode: standalone)");
+    const standaloneNavigator = navigator as Navigator & { standalone?: boolean };
+    const syncInstalledState = () => {
+      let installWasCompleted = false;
+      try {
+        installWasCompleted = window.localStorage.getItem(INSTALL_COMPLETED_STORAGE_KEY) === "true";
+      } catch {
+        // Standalone detection still works when storage is unavailable.
+      }
+      setIsInstalled(
+        displayModeQuery.matches || standaloneNavigator.standalone === true || installWasCompleted,
+      );
+    };
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const handleAppInstalled = () => {
+      setIsInstalled(true);
+      setInstallPrompt(null);
+      setInstallHelpVisible(false);
+      try {
+        window.localStorage.setItem(INSTALL_COMPLETED_STORAGE_KEY, "true");
+      } catch {
+        // The installed state is still reflected for the current session.
+      }
+    };
+
+    syncInstalledState();
+    window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.addEventListener("appinstalled", handleAppInstalled);
+    displayModeQuery.addEventListener?.("change", syncInstalledState);
+
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", handleAppInstalled);
+      displayModeQuery.removeEventListener?.("change", syncInstalledState);
+    };
   }, []);
 
   useEffect(() => {
@@ -1068,6 +1138,32 @@ export default function Home() {
     });
   };
 
+  const requestInstall = async () => {
+    if (!installPrompt) {
+      setInstallHelpVisible(true);
+      return;
+    }
+
+    setIsInstalling(true);
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === "accepted") {
+        setIsInstalled(true);
+        try {
+          window.localStorage.setItem(INSTALL_COMPLETED_STORAGE_KEY, "true");
+        } catch {
+          // The current session still hides the prompt after acceptance.
+        }
+      }
+    } catch {
+      // The browser can reject a prompt that is no longer eligible.
+    } finally {
+      setInstallPrompt(null);
+      setIsInstalling(false);
+    }
+  };
+
   useEffect(() => {
     const handleKeyboardShortcut = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -1154,8 +1250,9 @@ export default function Home() {
         >
           <Icon name="arrow-clockwise" size={18} />
         </button>
-        <a className="brand" href="#top" aria-label="Instagram Downloader home">
-          <span className="brand-label">Instagram Downloader</span>
+        <a className="brand" href="#top" aria-label="Instagram and Twitter Downloader home">
+          <BrandPlatformMarks />
+          <span className="brand-label">Instagram and Twitter Downloader</span>
         </a>
         <div className="auto-download-control">
           <span className="auto-download-label">Auto</span>
@@ -1172,6 +1269,30 @@ export default function Home() {
           </button>
         </div>
       </nav>
+
+      {!isInstalled ? (
+        <aside className="install-prompt" aria-live="polite">
+          <div className="install-prompt-inner">
+            <BrandPlatformMarks />
+            <div className="install-prompt-copy">
+              <strong>Instagram and Twitter Downloader</strong>
+              <span>
+                {installHelpVisible
+                  ? "Use your browser menu to add it to your home screen."
+                  : "Install for one-tap sharing."}
+              </span>
+            </div>
+            <button
+              className="install-prompt-button"
+              type="button"
+              onClick={() => void requestInstall()}
+              disabled={isInstalling}
+            >
+              {isInstalling ? "…" : installPrompt ? "Install" : "Add"}
+            </button>
+          </div>
+        </aside>
+      ) : null}
 
       <section className="hero-grid" id="top">
         <div className="tool-stack">

@@ -2,9 +2,9 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Download images",
-    short_name: "Download images",
-    description: "Save public Instagram and X images and videos.",
+    name: "Instagram and Twitter Downloader",
+    short_name: "Instagram & Twitter Downloader",
+    description: "Save public Instagram and Twitter images and videos.",
     start_url: "/",
     scope: "/",
     display: "standalone",

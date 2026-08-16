@@ -1,4 +1,4 @@
-const SHELL_CACHE = "download-images-shell-v7";
+const SHELL_CACHE = "download-images-shell-v8";
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
 const DEVICE_DOWNLOAD_CAPABILITY = "downflow-device-download-v1";
 const STREAMABLE_VIDEO_HOSTS = ["video.twimg.com"];

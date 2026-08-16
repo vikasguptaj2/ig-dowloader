@@ -5,9 +5,9 @@ import "@fontsource/manrope/latin-700.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Download images",
-  description: "A minimal downloader for public Instagram and X media.",
-  applicationName: "Download images",
+  title: "Instagram and Twitter Downloader",
+  description: "A minimal downloader for public Instagram and Twitter media.",
+  applicationName: "Instagram and Twitter Downloader",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [{ url: "/instagram-mark.svg", type: "image/svg+xml" }],
@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    title: "Download images",
+    title: "Instagram and Twitter Downloader",
     statusBarStyle: "default",
   },
 };

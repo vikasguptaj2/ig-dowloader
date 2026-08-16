@@ -99,6 +99,22 @@ a {
   -webkit-mask-image: radial-gradient(ellipse at center, #000 18%, transparent 78%);
 }
 
+.site-frame::after {
+  position: absolute;
+  inset: -12%;
+  z-index: -1;
+  content: "";
+  pointer-events: none;
+  opacity: 0.24;
+  background-image: radial-gradient(circle, rgba(219, 82, 104, 0.34) 0 0.65px, transparent 0.9px);
+  background-position: center;
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse at center, #000 0%, transparent 72%);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 0%, transparent 72%);
+  animation: dot-wave 12s var(--ease-standard) infinite;
+  will-change: transform, opacity;
+}
+
 .topbar {
   position: relative;
   z-index: 20;
@@ -222,6 +238,7 @@ a {
 .brand {
   display: inline-flex;
   align-items: center;
+  gap: 9px;
   color: var(--ink);
   font-family: var(--font-title);
   font-size: clamp(1.3rem, 2vw, 1.58rem);
@@ -241,6 +258,114 @@ a {
 
 .brand-label {
   white-space: nowrap;
+}
+
+.brand-marks {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+}
+
+.brand-app-icon {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  color: var(--ink);
+  background: rgba(255, 254, 250, 0.76);
+  border: 1px solid rgba(41, 44, 39, 0.12);
+  border-radius: 7px;
+  box-shadow: 0 2px 6px rgba(41, 44, 39, 0.08);
+}
+
+.brand-app-icon .platform-mark {
+  width: 14px;
+  height: 14px;
+}
+
+.brand-app-twitter {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.install-prompt {
+  position: fixed;
+  top: max(76px, calc(env(safe-area-inset-top) + 70px));
+  right: clamp(14px, 3vw, 36px);
+  z-index: 30;
+  width: min(390px, calc(100vw - 28px));
+  padding: 9px;
+  background: rgba(255, 254, 250, 0.94);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 14px 38px rgba(41, 44, 39, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(18px);
+  animation: install-pop-in 460ms var(--ease-out) both;
+}
+
+.install-prompt-inner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+}
+
+.install-prompt-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.install-prompt-copy strong,
+.install-prompt-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-prompt-copy strong {
+  color: var(--ink);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+}
+
+.install-prompt-copy span {
+  color: var(--stone);
+  font-size: 0.59rem;
+  line-height: 1.2;
+}
+
+.install-prompt-button {
+  min-width: 56px;
+  min-height: 31px;
+  padding: 0 10px;
+  color: var(--paper);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  background: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 9px;
+  box-shadow: 0 3px 8px rgba(41, 44, 39, 0.16);
+  transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out), opacity 180ms var(--ease-out);
+}
+
+.install-prompt-button:hover:not(:disabled) {
+  background: #171915;
+  box-shadow: 0 6px 13px rgba(41, 44, 39, 0.18);
+  transform: translateY(-1px);
+}
+
+.install-prompt-button:active:not(:disabled) {
+  transform: translateY(1px) scale(0.98);
+}
+
+.install-prompt-button:disabled {
+  cursor: wait;
+  opacity: 0.72;
 }
 
 .is-idle-layout .brand {
@@ -1216,6 +1341,28 @@ a {
   }
 }
 
+@keyframes install-pop-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dot-wave {
+  0%, 100% {
+    opacity: 0.18;
+    transform: translate3d(-1.5%, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 0.34;
+    transform: translate3d(1.5%, -1.2%, 0) scale(1.04);
+  }
+}
+
 @media (max-width: 760px) {
   :root {
     --idle-offset: clamp(90px, calc(50dvh - 64px), 390px);
@@ -1356,7 +1503,45 @@ a {
   }
 
   .brand {
-    font-size: 1.08rem;
+    gap: 5px;
+    font-size: 0.8rem;
+    letter-spacing: -0.07em;
+  }
+
+  .brand-app-icon {
+    width: 19px;
+    height: 19px;
+    border-radius: 6px;
+  }
+
+  .brand-app-icon .platform-mark {
+    width: 12px;
+    height: 12px;
+  }
+
+  .install-prompt {
+    top: max(70px, calc(env(safe-area-inset-top) + 64px));
+    right: 10px;
+    width: calc(100vw - 20px);
+    padding: 8px;
+  }
+
+  .install-prompt-inner {
+    gap: 7px;
+  }
+
+  .install-prompt-copy strong {
+    font-size: 0.61rem;
+  }
+
+  .install-prompt-copy span {
+    font-size: 0.55rem;
+  }
+
+  .install-prompt-button {
+    min-width: 50px;
+    min-height: 29px;
+    padding-inline: 8px;
   }
 
   .url-field {
