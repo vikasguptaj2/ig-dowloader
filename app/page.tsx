@@ -1272,25 +1272,19 @@ export default function Home() {
 
       {!isInstalled ? (
         <aside className="install-prompt" aria-live="polite">
-          <div className="install-prompt-inner">
-            <BrandPlatformMarks />
-            <div className="install-prompt-copy">
-              <strong>Instagram and Twitter Downloader</strong>
-              <span>
-                {installHelpVisible
-                  ? "Use your browser menu to add it to your home screen."
-                  : "Install for one-tap sharing."}
-              </span>
-            </div>
-            <button
-              className="install-prompt-button"
-              type="button"
-              onClick={() => void requestInstall()}
-              disabled={isInstalling}
-            >
-              {isInstalling ? "…" : installPrompt ? "Install" : "Add"}
-            </button>
-          </div>
+          <span className="install-prompt-label">
+            {installHelpVisible ? "Add from browser menu" : "Install app"}
+          </span>
+          <button
+            className="install-prompt-button"
+            type="button"
+            onClick={() => void requestInstall()}
+            disabled={isInstalling}
+            aria-label="Install app"
+            title="Install app"
+          >
+            {isInstalling ? "…" : <Icon name="download" size={14} />}
+          </button>
         </aside>
       ) : null}
 

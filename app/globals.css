@@ -294,68 +294,50 @@ a {
   position: fixed;
   top: max(76px, calc(env(safe-area-inset-top) + 70px));
   right: clamp(14px, 3vw, 36px);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   z-index: 30;
-  width: min(390px, calc(100vw - 28px));
-  padding: 9px;
-  background: rgba(255, 254, 250, 0.94);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 14px 38px rgba(41, 44, 39, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.76);
-  backdrop-filter: blur(18px);
+  padding: 5px 5px 5px 10px;
+  color: var(--stone);
+  background: rgba(255, 254, 250, 0.86);
+  border: 1px solid rgba(41, 44, 39, 0.12);
+  border-radius: 999px;
+  box-shadow: 0 5px 16px rgba(41, 44, 39, 0.1);
+  backdrop-filter: blur(12px);
   animation: install-pop-in 460ms var(--ease-out) both;
 }
 
-.install-prompt-inner {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-}
-
-.install-prompt-copy {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.install-prompt-copy strong,
-.install-prompt-copy span {
+.install-prompt-label {
+  max-width: min(170px, calc(100vw - 76px));
   overflow: hidden;
+  font-size: 0.62rem;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.install-prompt-copy strong {
-  color: var(--ink);
-  font-size: 0.66rem;
-  font-weight: 800;
-  letter-spacing: -0.015em;
-}
-
-.install-prompt-copy span {
-  color: var(--stone);
-  font-size: 0.59rem;
-  line-height: 1.2;
-}
-
 .install-prompt-button {
-  min-width: 56px;
-  min-height: 31px;
-  padding: 0 10px;
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
   color: var(--paper);
-  font-size: 0.62rem;
-  font-weight: 800;
-  letter-spacing: 0.02em;
+  font-size: 0.75rem;
   background: var(--ink);
   border: 1px solid var(--ink);
-  border-radius: 9px;
-  box-shadow: 0 3px 8px rgba(41, 44, 39, 0.16);
+  border-radius: 50%;
+  box-shadow: 0 2px 6px rgba(41, 44, 39, 0.16);
   transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out), opacity 180ms var(--ease-out);
 }
 
 .install-prompt-button:hover:not(:disabled) {
   background: #171915;
-  box-shadow: 0 6px 13px rgba(41, 44, 39, 0.18);
+  box-shadow: 0 4px 10px rgba(41, 44, 39, 0.18);
   transform: translateY(-1px);
 }
 
@@ -1522,26 +1504,13 @@ a {
   .install-prompt {
     top: max(70px, calc(env(safe-area-inset-top) + 64px));
     right: 10px;
-    width: calc(100vw - 20px);
-    padding: 8px;
-  }
-
-  .install-prompt-inner {
-    gap: 7px;
-  }
-
-  .install-prompt-copy strong {
-    font-size: 0.61rem;
-  }
-
-  .install-prompt-copy span {
-    font-size: 0.55rem;
+    gap: 6px;
+    padding-left: 9px;
   }
 
   .install-prompt-button {
-    min-width: 50px;
-    min-height: 29px;
-    padding-inline: 8px;
+    width: 25px;
+    height: 25px;
   }
 
   .url-field {
