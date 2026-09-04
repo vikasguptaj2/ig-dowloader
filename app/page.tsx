@@ -82,7 +82,6 @@ const INSTALL_COMPLETED_STORAGE_KEY = "downflow:install-completed";
 const RESOLVE_CACHE_STORAGE_KEY = "downflow:resolve-cache:v2";
 const RESOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const RESOLVE_CACHE_MAX_ENTRIES = 8;
-const DOWNLOAD_REFRESH_DELAY_MS = 10_000;
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
 const DEVICE_DOWNLOAD_CAPABILITY = "downflow-device-download-v1";
 const ICON_PATHS = {
@@ -573,9 +572,9 @@ export default function Home() {
   const [shareDownloadComplete, setShareDownloadComplete] = useState(false);
   const [isShareLaunch, setIsShareLaunch] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalled, setIsInstalled] = useState<boolean | null>(null);
   const [isInstalling, setIsInstalling] = useState(false);
-  const [installHelpVisible, setInstallHelpVisible] = useState(false);
+  const [installHelp, setInstallHelp] = useState<string | null>(null);
   const debounceRef = useRef<number | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const lastLookupRef = useRef("");
@@ -586,8 +585,6 @@ export default function Home() {
   const shareCloseRef = useRef<number | null>(null);
   const shareWakeLockRef = useRef<WakeLockSentinel | null>(null);
   const sharedLookupRef = useRef("");
-  const refreshAfterDownloadRef = useRef<number | null>(null);
-  const refreshDeadlineRef = useRef<number | null>(null);
 
   const releaseShareWakeLock = useCallback(() => {
     const wakeLock = shareWakeLockRef.current;
@@ -602,45 +599,8 @@ export default function Home() {
     try {
       shareWakeLockRef.current = await navigator.wakeLock.request("screen");
     } catch {
-      // Wake Lock is optional; the active fetch queue still keeps the PWA open.
+      // Wake Lock is optional and only applies while the page is visible.
     }
-  }, []);
-
-  const scheduleDownloadRefresh = useCallback(() => {
-    if (refreshAfterDownloadRef.current) {
-      window.clearTimeout(refreshAfterDownloadRef.current);
-    }
-
-    const deadline = Date.now() + DOWNLOAD_REFRESH_DELAY_MS;
-    refreshDeadlineRef.current = deadline;
-
-    const refreshWhenDue = () => {
-      const remaining = deadline - Date.now();
-      if (remaining > 0) {
-        refreshAfterDownloadRef.current = window.setTimeout(
-          refreshWhenDue,
-          Math.min(remaining, 1_000),
-        );
-        return;
-      }
-
-      refreshAfterDownloadRef.current = null;
-      refreshDeadlineRef.current = null;
-      window.location.reload();
-    };
-
-    refreshAfterDownloadRef.current = window.setTimeout(
-      refreshWhenDue,
-      DOWNLOAD_REFRESH_DELAY_MS,
-    );
-  }, []);
-
-  const cancelDownloadRefresh = useCallback(() => {
-    if (refreshAfterDownloadRef.current) {
-      window.clearTimeout(refreshAfterDownloadRef.current);
-    }
-    refreshAfterDownloadRef.current = null;
-    refreshDeadlineRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -656,29 +616,37 @@ export default function Home() {
   useEffect(() => {
     const displayModeQuery = window.matchMedia("(display-mode: standalone)");
     const standaloneNavigator = navigator as Navigator & { standalone?: boolean };
-    const syncInstalledState = () => {
-      let installWasCompleted = false;
-      try {
-        installWasCompleted = window.localStorage.getItem(INSTALL_COMPLETED_STORAGE_KEY) === "true";
-      } catch {
-        // Standalone detection still works when storage is unavailable.
-      }
-      setIsInstalled(
-        displayModeQuery.matches || standaloneNavigator.standalone === true || installWasCompleted,
-      );
-    };
     const handleBeforeInstallPrompt = (event: Event) => {
       event.preventDefault();
+      // A fresh browser offer is stronger evidence than a remembered installation.
+      try {
+        window.localStorage.removeItem(INSTALL_COMPLETED_STORAGE_KEY);
+      } catch {
+        // The current browser offer still makes installation available.
+      }
+      setIsInstalled(false);
       setInstallPrompt(event as BeforeInstallPromptEvent);
+      setInstallHelp(null);
     };
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setInstallPrompt(null);
-      setInstallHelpVisible(false);
+      setInstallHelp(null);
       try {
         window.localStorage.setItem(INSTALL_COMPLETED_STORAGE_KEY, "true");
       } catch {
         // The installed state is still reflected for the current session.
+      }
+    };
+    const syncInstalledState = () => {
+      if (displayModeQuery.matches || standaloneNavigator.standalone === true) {
+        handleAppInstalled();
+        return;
+      }
+      try {
+        setIsInstalled(window.localStorage.getItem(INSTALL_COMPLETED_STORAGE_KEY) === "true");
+      } catch {
+        setIsInstalled(false);
       }
     };
 
@@ -708,10 +676,9 @@ export default function Home() {
       pendingDownloadsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
       if (progressResetRef.current) window.clearTimeout(progressResetRef.current);
       if (shareCloseRef.current) window.clearTimeout(shareCloseRef.current);
-      cancelDownloadRefresh();
       releaseShareWakeLock();
     };
-  }, [cancelDownloadRefresh, releaseShareWakeLock]);
+  }, [releaseShareWakeLock]);
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -720,19 +687,11 @@ export default function Home() {
       if (document.visibilityState === "visible" && downloadActive) {
         void acquireShareWakeLock();
       }
-      if (
-        document.visibilityState === "visible" &&
-        refreshDeadlineRef.current &&
-        Date.now() >= refreshDeadlineRef.current
-      ) {
-        cancelDownloadRefresh();
-        window.location.reload();
-      }
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-  }, [acquireShareWakeLock, cancelDownloadRefresh, downloadProgress?.phase]);
+  }, [acquireShareWakeLock, downloadProgress?.phase]);
 
   const downloadMedia = useCallback(
     async (
@@ -773,7 +732,6 @@ export default function Home() {
 
         if (!isBatch) {
           releaseShareWakeLock();
-          scheduleDownloadRefresh();
         }
       };
 
@@ -861,7 +819,7 @@ export default function Home() {
         return false;
       }
     },
-    [acquireShareWakeLock, releaseShareWakeLock, scheduleDownloadRefresh],
+    [acquireShareWakeLock, releaseShareWakeLock],
   );
 
   const queueDownloads = useCallback(
@@ -891,10 +849,9 @@ export default function Home() {
 
         if (index === media.length - 1) {
           setDownloadMessage(
-            allSaved ? "Downloads complete." : "Some sources opened directly.",
+            allSaved ? "Downloads started. Check your device's downloads." : "Some downloads failed. Try those items again.",
           );
           releaseShareWakeLock();
-          if (allSaved) scheduleDownloadRefresh();
           return;
         }
 
@@ -906,7 +863,7 @@ export default function Home() {
 
       void downloadNext(0);
     },
-    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock, scheduleDownloadRefresh],
+    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock],
   );
 
   const handoffShareDownloads = useCallback(
@@ -945,13 +902,12 @@ export default function Home() {
         if (!allSaved) {
           releaseShareWakeLock();
           setIsShareLaunch(false);
-          setDownloadMessage("A source opened directly because this browser blocked local saving.");
+          setDownloadMessage("Some downloads failed. Try those items again.");
           return;
         }
 
         setDownloadMessage("Downloads saved on this device.");
         setShareDownloadComplete(true);
-        scheduleDownloadRefresh();
 
         if (shareCloseRef.current) window.clearTimeout(shareCloseRef.current);
         shareCloseRef.current = window.setTimeout(() => {
@@ -968,7 +924,7 @@ export default function Home() {
 
       void handoffNext(0);
     },
-    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock, scheduleDownloadRefresh],
+    [acquireShareWakeLock, downloadMedia, releaseShareWakeLock],
   );
 
   const resolveUrl = useCallback(
@@ -988,7 +944,6 @@ export default function Home() {
       downloadSequenceRef.current += 1;
       pendingDownloadsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
       pendingDownloadsRef.current = [];
-      cancelDownloadRefresh();
       releaseShareWakeLock();
       const controller = new AbortController();
       requestRef.current = controller;
@@ -1044,7 +999,6 @@ export default function Home() {
     [
       autoDownloadEnabled,
       autoDownloadPreferenceReady,
-      cancelDownloadRefresh,
       handoffShareDownloads,
       queueDownloads,
       releaseShareWakeLock,
@@ -1089,14 +1043,9 @@ export default function Home() {
     }
   }, [resolveUrl]);
 
-  const downloadAllMedia = useCallback(
-    (media: MediaItem[], source: DownloadSource) => {
-      queueDownloads(media, source);
-    },
-    [queueDownloads],
-  );
-
   const clearAll = useCallback(() => {
+    if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    debounceRef.current = null;
     requestRef.current?.abort();
     downloadSequenceRef.current += 1;
     lastLookupRef.current = "";
@@ -1107,7 +1056,6 @@ export default function Home() {
       window.clearTimeout(progressResetRef.current);
       progressResetRef.current = null;
     }
-    cancelDownloadRefresh();
     if (shareCloseRef.current) {
       window.clearTimeout(shareCloseRef.current);
       shareCloseRef.current = null;
@@ -1124,7 +1072,7 @@ export default function Home() {
     setIsShareLaunch(false);
     setViewState("idle");
     inputRef.current?.focus();
-  }, [cancelDownloadRefresh, releaseShareWakeLock]);
+  }, [releaseShareWakeLock]);
 
   const toggleAutoDownload = () => {
     setAutoDownloadEnabled((previous) => {
@@ -1140,7 +1088,11 @@ export default function Home() {
 
   const requestInstall = async () => {
     if (!installPrompt) {
-      setInstallHelpVisible(true);
+      const isAppleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      setInstallHelp(isAppleMobile
+        ? "In Safari, tap Share → Add to Home Screen."
+        : "Open your browser menu → Install app or Add to Home Screen.");
       return;
     }
 
@@ -1150,11 +1102,6 @@ export default function Home() {
       const choice = await installPrompt.userChoice;
       if (choice.outcome === "accepted") {
         setIsInstalled(true);
-        try {
-          window.localStorage.setItem(INSTALL_COMPLETED_STORAGE_KEY, "true");
-        } catch {
-          // The current session still hides the prompt after acceptance.
-        }
       }
     } catch {
       // The browser can reject a prompt that is no longer eligible.
@@ -1200,13 +1147,13 @@ export default function Home() {
         result.media.length
       ) {
         event.preventDefault();
-        downloadAllMedia(result.media, result);
+        queueDownloads(result.media, result);
       }
     };
 
     window.addEventListener("keydown", handleKeyboardShortcut);
     return () => window.removeEventListener("keydown", handleKeyboardShortcut);
-  }, [clearAll, downloadAllMedia, downloadProgress?.phase, handlePaste, result, url, viewState]);
+  }, [clearAll, queueDownloads, downloadProgress?.phase, handlePaste, result, url, viewState]);
 
   const detectedPlatform = result?.platform ?? detectPlatform(url);
   const hasWorkspace = ["loading", "success", "embed-only"].includes(viewState);
@@ -1270,87 +1217,81 @@ export default function Home() {
         </div>
       </nav>
 
-      {!isInstalled ? (
-        <aside className="install-prompt" aria-live="polite">
-          <span className="install-prompt-label">
-            {installHelpVisible ? "Add from browser menu" : "Install app"}
-          </span>
+      {isInstalled === false ? (
+        <aside className="install-prompt">
           <button
             className="install-prompt-button"
             type="button"
             onClick={() => void requestInstall()}
             disabled={isInstalling}
-            aria-label="Install app"
-            title="Install app"
+            aria-describedby={installHelp ? "install-help" : undefined}
           >
-            {isInstalling ? "…" : <Icon name="download" size={14} />}
+            <Icon name="download" size={16} />
+            <span>{isInstalling ? "Installing…" : "Install app"}</span>
           </button>
+          {installHelp ? <p id="install-help" role="status">{installHelp}</p> : null}
         </aside>
       ) : null}
 
       <section className="hero-grid" id="top">
-        <div className="tool-stack">
-          <div className="paste-zone">
-            <form className="input-card" onSubmit={handleSubmit}>
-              <label className="sr-only" htmlFor="instagram-url">
-                Instagram or X link
-              </label>
-              <div
-                className={`url-field ${viewState === "error" ? "has-error" : ""} ${detectedPlatform ? `is-${detectedPlatform}` : ""}`}
-              >
-                <span className="field-platform" aria-hidden="true">
-                  <PlatformMark platform={detectedPlatform} />
-                </span>
-                <input
-                  id="instagram-url"
-                  ref={inputRef}
-                  autoFocus
-                  value={url}
-                  onChange={(event) => {
-                    const nextValue = event.target.value;
-                    requestRef.current?.abort();
-                    downloadSequenceRef.current += 1;
-                    pendingDownloadsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
-                    pendingDownloadsRef.current = [];
-                    setUrl(nextValue);
-                    setResult(null);
-                    setErrorMessage("");
-                    setDownloadProgress(null);
-                    setItemDownloadProgress({});
-                    setViewState("idle");
-                    queueLookup(nextValue);
-                  }}
-                  placeholder="Paste link"
-                  autoComplete="url"
-                  spellCheck={false}
-                  aria-invalid={viewState === "error"}
-                  aria-keyshortcuts="Control+V Meta+V"
-                />
-                {url ? (
-                  <button className="clear-button" type="button" onClick={clearAll} aria-label="Clear link">
-                    <Icon name="x" size={17} />
-                  </button>
-                ) : null}
-                <button
-                  className="paste-button"
-                  type="button"
-                  onClick={handlePaste}
-                  disabled={pasteState === "pasting" || viewState === "loading"}
-                  aria-label={pasteState === "pasting" ? "Pasting link" : "Paste link"}
-                  title={pasteState === "pasting" ? "Pasting link" : "Paste link"}
-                >
-                  <Icon name="clipboard" size={17} />
-                </button>
-              </div>
-              {viewState === "error" ? (
-                <p className="error-note" role="alert">
-                  <Icon name="warning" size={15} />
-                  {errorMessage}
-                </p>
-              ) : null}
-            </form>
+        <form className="input-card" onSubmit={handleSubmit}>
+          <label className="sr-only" htmlFor="instagram-url">
+            Instagram or X link
+          </label>
+          <div
+            className={`url-field ${viewState === "error" ? "has-error" : ""} ${detectedPlatform ? `is-${detectedPlatform}` : ""}`}
+          >
+            <span className="field-platform" aria-hidden="true">
+              <PlatformMark platform={detectedPlatform} />
+            </span>
+            <input
+              id="instagram-url"
+              ref={inputRef}
+              autoFocus
+              value={url}
+              onChange={(event) => {
+                const nextValue = event.target.value;
+                requestRef.current?.abort();
+                downloadSequenceRef.current += 1;
+                pendingDownloadsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
+                pendingDownloadsRef.current = [];
+                setUrl(nextValue);
+                setResult(null);
+                setErrorMessage("");
+                setDownloadProgress(null);
+                setItemDownloadProgress({});
+                setViewState("idle");
+                queueLookup(nextValue);
+              }}
+              placeholder="Paste link"
+              autoComplete="url"
+              spellCheck={false}
+              aria-invalid={viewState === "error"}
+              aria-keyshortcuts="Control+V Meta+V"
+            />
+            {url ? (
+              <button className="clear-button" type="button" onClick={clearAll} aria-label="Clear link">
+                <Icon name="x" size={17} />
+              </button>
+            ) : null}
+            <button
+              className="paste-button"
+              type="button"
+              onClick={handlePaste}
+              disabled={pasteState === "pasting" || viewState === "loading"}
+              aria-label={pasteState === "pasting" ? "Pasting link" : "Paste link"}
+              title={pasteState === "pasting" ? "Pasting link" : "Paste link"}
+            >
+              <Icon name="clipboard" size={17} />
+            </button>
           </div>
-        </div>
+          {viewState === "error" ? (
+            <p className="error-note" role="alert">
+              <Icon name="warning" size={15} />
+              {errorMessage}
+            </p>
+          ) : null}
+        </form>
       </section>
 
       <section
@@ -1382,7 +1323,7 @@ export default function Home() {
             <button
               className="download-all-button"
               type="button"
-              onClick={() => downloadAllMedia(result.media, result)}
+              onClick={() => queueDownloads(result.media, result)}
               aria-label="Download all media"
               aria-keyshortcuts="D"
               title="Download all"

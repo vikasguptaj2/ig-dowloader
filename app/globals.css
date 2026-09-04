@@ -292,62 +292,55 @@ a {
 
 .install-prompt {
   position: fixed;
-  top: max(76px, calc(env(safe-area-inset-top) + 70px));
-  right: clamp(14px, 3vw, 36px);
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 50%;
   z-index: 30;
-  padding: 5px 5px 5px 10px;
-  color: var(--stone);
-  background: rgba(255, 254, 250, 0.86);
-  border: 1px solid rgba(41, 44, 39, 0.12);
-  border-radius: 999px;
-  box-shadow: 0 5px 16px rgba(41, 44, 39, 0.1);
-  backdrop-filter: blur(12px);
-  animation: install-pop-in 460ms var(--ease-out) both;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  text-align: center;
+  transform: translateX(-50%);
 }
 
-.install-prompt-label {
-  max-width: min(170px, calc(100vw - 76px));
-  overflow: hidden;
-  font-size: 0.62rem;
-  font-weight: 750;
-  letter-spacing: 0.01em;
-  line-height: 1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.has-workspace .install-prompt {
+  display: none;
 }
 
 .install-prompt-button {
-  display: inline-grid;
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  place-items: center;
-  color: var(--paper);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  gap: 7px;
+  padding: 0 14px;
+  color: var(--stone);
   font-size: 0.75rem;
-  background: var(--ink);
-  border: 1px solid var(--ink);
-  border-radius: 50%;
-  box-shadow: 0 2px 6px rgba(41, 44, 39, 0.16);
-  transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out), opacity 180ms var(--ease-out);
+  font-weight: 700;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  transition: color 180ms var(--ease-out), background-color 180ms var(--ease-out);
 }
 
 .install-prompt-button:hover:not(:disabled) {
-  background: #171915;
-  box-shadow: 0 4px 10px rgba(41, 44, 39, 0.18);
-  transform: translateY(-1px);
+  color: var(--ink);
+  background: var(--paper-soft);
 }
 
 .install-prompt-button:active:not(:disabled) {
-  transform: translateY(1px) scale(0.98);
+  background: var(--canvas-deep);
 }
 
 .install-prompt-button:disabled {
   cursor: wait;
   opacity: 0.72;
+}
+
+.install-prompt p {
+  max-width: 300px;
+  margin: 8px 0 0;
+  color: var(--stone);
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 
 .is-idle-layout .brand {
@@ -426,25 +419,11 @@ a {
   transform: translate3d(0, var(--idle-offset), 0);
 }
 
-.tool-stack,
-.paste-zone,
-.input-card {
-  width: 100%;
-}
-
-.tool-stack {
-  display: flex;
-  justify-content: center;
-}
-
-.paste-zone,
-.input-card {
-  max-width: 620px;
-  margin: 0 auto;
-}
-
 .input-card {
   position: relative;
+  width: 100%;
+  max-width: 620px;
+  margin: 0 auto;
 }
 
 .url-field {
@@ -624,18 +603,6 @@ a {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
-}
-
-.workspace-section.is-empty::before {
-  position: absolute;
-  inset: 0;
-  content: "";
-  opacity: 0.24;
-  background-image: radial-gradient(circle, rgba(41, 44, 39, 0.2) 0 0.55px, transparent 0.8px);
-  background-position: center;
-  background-size: 20px 20px;
-  mask-image: radial-gradient(ellipse at center, #000 0%, transparent 70%);
-  -webkit-mask-image: radial-gradient(ellipse at center, #000 0%, transparent 70%);
 }
 
 .workspace-tools {
@@ -1323,17 +1290,6 @@ a {
   }
 }
 
-@keyframes install-pop-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -8px, 0) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
 @keyframes dot-wave {
   0%, 100% {
     opacity: 0.18;
@@ -1377,7 +1333,6 @@ a {
     padding: 6px 9px 8px;
   }
 
-  .paste-zone,
   .input-card {
     max-width: 560px;
   }
@@ -1499,18 +1454,6 @@ a {
   .brand-app-icon .platform-mark {
     width: 12px;
     height: 12px;
-  }
-
-  .install-prompt {
-    top: max(70px, calc(env(safe-area-inset-top) + 64px));
-    right: 10px;
-    gap: 6px;
-    padding-left: 9px;
-  }
-
-  .install-prompt-button {
-    width: 25px;
-    height: 25px;
   }
 
   .url-field {

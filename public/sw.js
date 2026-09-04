@@ -1,4 +1,4 @@
-const SHELL_CACHE = "download-images-shell-v8";
+const SHELL_CACHE = "download-images-shell-v9";
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
 const DEVICE_DOWNLOAD_CAPABILITY = "downflow-device-download-v1";
 const STREAMABLE_VIDEO_HOSTS = ["video.twimg.com"];
@@ -127,23 +127,16 @@ async function streamDeviceDownload(request, requestUrl) {
   }
 }
 
-async function cacheFirst(request, cacheKey = request, maxAgeMs = Number.POSITIVE_INFINITY) {
+async function cacheFirst(request) {
   const cache = await caches.open(SHELL_CACHE);
-  const cached = await cache.match(cacheKey);
-  const cachedAt = cached?.headers.get("date");
-  const cacheAge = cachedAt ? Date.now() - Date.parse(cachedAt) : Number.POSITIVE_INFINITY;
-  if (cached && cacheAge < maxAgeMs) return cached;
+  const cached = await cache.match(request);
+  if (cached) return cached;
 
-  try {
-    const response = await fetch(request);
-    if (response.ok && response.type === "basic") {
-      await cache.put(cacheKey, response.clone());
-    }
-    return response;
-  } catch (error) {
-    if (cached) return cached;
-    throw error;
+  const response = await fetch(request);
+  if (response.ok && response.type === "basic") {
+    await cache.put(request, response.clone());
   }
+  return response;
 }
 
 async function networkFirst(request, cacheKey = request) {
