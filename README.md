@@ -10,9 +10,10 @@ A focused PWA for resolving media exposed by public Instagram posts, reels, vide
 - Extracts direct MP4 variants for video posts and keeps their image thumbnails for preview.
 - Prefers the original image rendition and highest-resolution audio-bearing MP4 variant without upscaling.
 - Starts each resolved item as its own download; photos are converted to full-resolution PNG files and videos remain individual MP4 files.
-- Fetches media directly from Instagram/X into the browser, converts photos to PNG locally, and never relays or stores media on Vercel.
-- Reuses successful post resolutions from the device for five minutes and briefly caches public resolver responses at the CDN.
+- Fetches media directly from Instagram/X into the browser and converts photos to PNG locally. This app never relays or stores media on Vercel.
+- Reuses successful post resolutions from the device for five minutes and briefly caches successful resolver responses at the CDN. "Embed-only" answers (no media found) are never cached, since they are usually a passing login wall or rate limit.
 - Falls back to the source's public embed when direct media is not exposed.
+- Reads X posts from the public syndication JSON first (every photo, real file format), with the x.com page as a fallback. Expands t.co short links and Instagram `/share/` links before resolving.
 
 ## Interface decisions
 
@@ -37,4 +38,6 @@ Open `http://localhost:3000`.
 
 ## Deploy
 
-The app is designed to run on Vercel with no environment variables. The static interface is CDN-hosted, and the only compute route is the small `/api/resolve` metadata parser. Media previews and downloads go directly from the source CDN to the user's device.
+The app is designed to run on Vercel with no environment variables. The static interface is CDN-hosted. The main compute route is the small `/api/resolve` metadata parser, which keeps all upstream work within a 15-second budget. Media previews and downloads in this app go directly from the source CDN to the user's device.
+
+`/api/media?url=` is a fallback image relay for other cross-origin clients (the image editor PWA uses it only when a direct browser fetch of a CDN image fails). It accepts https URLs on `*.cdninstagram.com`, `*.fbcdn.net`, `*.fbsbx.com` and `pbs.twimg.com` only, checks every redirect hop against that list, relays raster images only (no SVG), caps them at 15 MB, streams without storing, sends `Access-Control-Allow-Origin: *`, and is cached for 5 minutes in the browser and 10 minutes at the CDN.

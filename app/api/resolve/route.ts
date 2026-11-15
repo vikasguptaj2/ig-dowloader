@@ -1,22 +1,40 @@
 import { NextResponse } from "next/server";
 
-export const maxDuration = 20;
+// The route keeps its own upstream budget (REQUEST_BUDGET_MS) well below this
+// limit. If Vercel kills the function instead, its 504 page carries no CORS
+// header and a cross-origin client only sees an opaque "Failed to fetch".
+export const maxDuration = 30;
 
 const INSTAGRAM_SOURCE_HOSTS = new Set([
   "instagram.com",
   "www.instagram.com",
+  "m.instagram.com",
   "instagr.am",
   "www.instagr.am",
+  "ddinstagram.com",
+  "www.ddinstagram.com",
 ]);
 
 const TWITTER_SOURCE_HOSTS = new Set([
   "x.com",
   "www.x.com",
+  "mobile.x.com",
   "twitter.com",
   "www.twitter.com",
   "mobile.twitter.com",
   "m.twitter.com",
+  "fxtwitter.com",
+  "www.fxtwitter.com",
+  "vxtwitter.com",
+  "www.vxtwitter.com",
+  "fixupx.com",
+  "www.fixupx.com",
+  "fixvx.com",
+  "www.fixvx.com",
 ]);
+
+// Short links are expanded first, then dispatched to the matching resolver.
+const SHORT_LINK_HOSTS = new Set(["t.co"]);
 
 const REQUEST_HEADERS = {
   Accept:
@@ -43,6 +61,11 @@ const API_REQUEST_HEADERS = {
 };
 
 const UPSTREAM_TIMEOUT_MS = 6500;
+// One shared deadline for all upstream fetches of a request. Instagram can
+// chain page, embed and media-endpoint fetches (3 x 6.5 s), which used to run
+// past maxDuration. When the deadline passes, pending fetches abort and the
+// route answers with an uncached embed-only result the client can retry.
+const REQUEST_BUDGET_MS = 15_000;
 const MAX_CAROUSEL_ITEMS = 20;
 const MAX_GENERIC_MEDIA_ITEMS = 24;
 
@@ -102,6 +125,30 @@ function createTimedSignal(parentSignal?: AbortSignal) {
       parentSignal?.removeEventListener("abort", abortFromParent);
     },
   };
+}
+
+function createRequestDeadline(requestSignal: AbortSignal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timeoutId = setTimeout(abort, REQUEST_BUDGET_MS);
+
+  if (requestSignal.aborted) controller.abort();
+  else requestSignal.addEventListener("abort", abort, { once: true });
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timeoutId);
+      requestSignal.removeEventListener("abort", abort);
+    },
+  };
+}
+
+// Failed lookups ("embed-only") are usually a temporary login wall or rate
+// limit on the resolver's shared IP. They must never be cached, or one bad
+// upstream answer is replayed to every user of the same link.
+function embedOnlyResponse(payload: Record<string, unknown>) {
+  return jsonResponse({ ...payload, retryable: true });
 }
 
 type MediaItem = {
@@ -1057,7 +1104,7 @@ async function resolveGenericPage(sourceUrl: URL, parentSignal?: AbortSignal) {
   const resolvedCanonical = discoveredCanonical ?? canonicalUrl;
 
   if (!media.length) {
-    return jsonResponse({
+    return embedOnlyResponse({
       ok: true,
       status: 'embed-only',
       platform: 'generic',
@@ -1068,7 +1115,7 @@ async function resolveGenericPage(sourceUrl: URL, parentSignal?: AbortSignal) {
       caption,
       media: [],
       message: 'No public image media was exposed by that page.',
-    }, { browserTtl: 15, cdnTtl: 30 });
+    });
   }
 
   return jsonResponse({
@@ -1140,7 +1187,9 @@ async function fetchMediaEndpoint(
     const isVideo = contentType.startsWith("video/");
     await response.body?.cancel();
 
-    if (!response.ok || (!isImage && !isVideo) || !isMediaUrl(response.url)) return undefined;
+    // isPostMediaUrl (not just isMediaUrl) keeps logos and profile assets on
+    // *.instagram.com or static.cdninstagram.com out of the results.
+    if (!response.ok || (!isImage && !isVideo) || !isPostMediaUrl(response.url)) return undefined;
     return { type: isVideo ? "video" : "image", url: response.url };
   } catch {
     return undefined;
@@ -1201,11 +1250,21 @@ function normalizeTwitterImageUrl(value: string) {
     );
     if (!match) return cleaned;
 
-    const format = (url.searchParams.get("format") ?? match[2] ?? "jpg").toLowerCase();
+    // name=orig only exists in the format the photo was uploaded in, which is
+    // the extension of media_url_https (.jpg or .png). og:image URLs carry
+    // format=webp instead, and webp&name=orig is always a 404 on pbs.twimg.com.
+    // Without a real extension, use jpg&name=large, which exists for every
+    // photo, PNG uploads included.
+    const extension = match[2]?.toLowerCase();
     url.pathname = `/media/${match[1]}`;
     url.search = "";
-    url.searchParams.set("format", format);
-    url.searchParams.set("name", "orig");
+    if (extension && ["jpg", "jpeg", "png"].includes(extension)) {
+      url.searchParams.set("format", extension === "jpeg" ? "jpg" : extension);
+      url.searchParams.set("name", "orig");
+    } else {
+      url.searchParams.set("format", "jpg");
+      url.searchParams.set("name", "large");
+    }
     return url.toString();
   } catch {
     return cleaned;
@@ -1366,6 +1425,152 @@ function getTwitterCanonicalUrl(html: string, identity: TwitterPostIdentity) {
     : `https://x.com/i/web/status/${identity.id}`;
 }
 
+type SyndicationVariant = { content_type?: unknown; url?: unknown; bitrate?: unknown };
+
+// The token the public embed widget sends with tweet-result requests.
+function getSyndicationToken(id: string) {
+  return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
+}
+
+function extractSyndicationMedia(payload: unknown): MediaItem[] {
+  if (!payload || typeof payload !== "object") return [];
+  const record = payload as Record<string, unknown>;
+  let details = Array.isArray(record.mediaDetails) ? record.mediaDetails : [];
+
+  // Quote posts without their own media show the quoted post's media, which
+  // matches what the page parser does.
+  const quoted = record.quoted_tweet as Record<string, unknown> | undefined;
+  if (!details.length && quoted && Array.isArray(quoted.mediaDetails)) {
+    details = quoted.mediaDetails;
+  }
+
+  const media: MediaItem[] = [];
+  for (const entry of details.slice(0, MAX_CAROUSEL_ITEMS)) {
+    if (!entry || typeof entry !== "object") continue;
+    const detail = entry as Record<string, unknown>;
+    const type = String(detail.type ?? "").toLowerCase();
+    const rawImage = typeof detail.media_url_https === "string" ? detail.media_url_https : "";
+    const imageUrl = rawImage && isTwitterMediaUrl(rawImage)
+      ? normalizeTwitterImageUrl(rawImage)
+      : undefined;
+
+    if (type === "photo") {
+      if (imageUrl) media.push({ type: "image", url: imageUrl });
+      continue;
+    }
+    if (type !== "video" && type !== "animated_gif") continue;
+
+    const videoInfo = detail.video_info as { variants?: unknown } | undefined;
+    const variants = Array.isArray(videoInfo?.variants)
+      ? (videoInfo.variants as SyndicationVariant[])
+      : [];
+    let bestVideo: { url: string; score: number } | undefined;
+    let bestPreview: { url: string; score: number } | undefined;
+    for (const variant of variants) {
+      const url = typeof variant.url === "string" ? variant.url : "";
+      if (variant.content_type !== "video/mp4" || !url || !isTwitterMediaUrl(url)) continue;
+      const score = twitterVideoQualityScore(url, Number(variant.bitrate) || 0);
+      if (!bestVideo || score > bestVideo.score) bestVideo = { url, score };
+      const dimensions = twitterVideoDimensions(url);
+      if (
+        dimensions &&
+        Math.max(dimensions.width, dimensions.height) <= 960 &&
+        (!bestPreview || score > bestPreview.score)
+      ) {
+        bestPreview = { url, score };
+      }
+    }
+
+    if (bestVideo) {
+      const previewUrl = bestPreview?.url ?? bestVideo.url;
+      media.push({
+        type: "video",
+        url: bestVideo.url,
+        ...(previewUrl !== bestVideo.url ? { previewUrl } : {}),
+        ...(imageUrl ? { thumbnailUrl: imageUrl } : {}),
+      });
+    }
+  }
+
+  return media;
+}
+
+async function fetchTwitterSyndication(id: string, parentSignal?: AbortSignal) {
+  const timedSignal = createTimedSignal(parentSignal);
+  const endpoint = new URL("https://cdn.syndication.twimg.com/tweet-result");
+  endpoint.searchParams.set("id", id);
+  endpoint.searchParams.set("lang", "en");
+  endpoint.searchParams.set("token", getSyndicationToken(id));
+
+  try {
+    const response = await fetch(endpoint, {
+      headers: {
+        Accept: "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": REQUEST_HEADERS["User-Agent"],
+      },
+      cache: "no-store",
+      signal: timedSignal.signal,
+    });
+    if (!response.ok) return { media: [] as MediaItem[], username: undefined };
+    const payload = (await response.json()) as Record<string, unknown>;
+    const user = payload.user as { screen_name?: unknown } | undefined;
+    return {
+      media: extractSyndicationMedia(payload),
+      username: typeof user?.screen_name === "string" ? user.screen_name : undefined,
+    };
+  } catch {
+    return { media: [] as MediaItem[], username: undefined };
+  } finally {
+    timedSignal.cleanup();
+  }
+}
+
+// Follows one redirect hop without downloading the destination. t.co answers
+// non-browser clients with a Location header and browsers with an HTML
+// meta refresh, so both forms are read.
+async function readRedirectTarget(target: string, parentSignal?: AbortSignal) {
+  const timedSignal = createTimedSignal(parentSignal);
+
+  try {
+    const response = await fetch(target, {
+      headers: { Accept: "text/html", "User-Agent": "Mozilla/5.0 (compatible; LinkResolver/1.0)" },
+      redirect: "manual",
+      cache: "no-store",
+      signal: timedSignal.signal,
+    });
+    const location = response.headers.get("location");
+    if (location) {
+      await response.body?.cancel();
+      return new URL(location, target);
+    }
+
+    const html = response.ok ? (await response.text()).slice(0, 50_000) : "";
+    const refresh = html.match(/http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'>]+)/i)?.[1];
+    return refresh ? new URL(cleanValue(refresh), target) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    timedSignal.cleanup();
+  }
+}
+
+// instagram.com/share/... links carry a share ID, not a shortcode. Instagram
+// redirects them to the real /p/ or /reel/ path.
+async function expandInstagramShareUrl(sourceUrl: URL, parentSignal?: AbortSignal) {
+  if (!/^\/share\//i.test(sourceUrl.pathname)) return sourceUrl;
+
+  const shareUrl = new URL(`https://www.instagram.com${sourceUrl.pathname}`);
+  for (let hop = 0; hop < 3; hop += 1) {
+    const next = await readRedirectTarget(shareUrl.toString(), parentSignal);
+    if (!next || !INSTAGRAM_SOURCE_HOSTS.has(next.hostname.toLowerCase())) return sourceUrl;
+    if (getPostKind(next.pathname) !== "link") return next;
+    if (!/^\/share\//i.test(next.pathname)) return sourceUrl;
+    shareUrl.pathname = next.pathname;
+  }
+  return sourceUrl;
+}
+
 async function resolveTwitterPost(sourceUrl: URL, requestSignal?: AbortSignal) {
   const submittedIdentity = getTwitterPostIdentity(sourceUrl);
   if (!submittedIdentity) {
@@ -1378,10 +1583,22 @@ async function resolveTwitterPost(sourceUrl: URL, requestSignal?: AbortSignal) {
   const pageUrl = submittedIdentity.username
     ? `https://x.com/${submittedIdentity.username}/status/${submittedIdentity.id}`
     : `https://x.com/i/web/status/${submittedIdentity.id}`;
-  let html = await fetchHtml(pageUrl, requestSignal);
+
+  // The syndication JSON lists every photo with its real extension and is far
+  // more stable from datacenter IPs than x.com's server-rendered page, so it
+  // runs alongside the page fetch and wins whenever it has media.
+  const [syndication, pageHtml] = await Promise.all([
+    fetchTwitterSyndication(submittedIdentity.id, requestSignal),
+    fetchHtml(pageUrl, requestSignal),
+  ]);
+  let html = pageHtml;
 
   const targetToken = Buffer.from(`Tweet:${submittedIdentity.id}`).toString("base64");
-  if (!html.includes(`client:${targetToken}:`) && submittedIdentity.username) {
+  if (
+    !syndication.media.length &&
+    !html.includes(`client:${targetToken}:`) &&
+    submittedIdentity.username
+  ) {
     const fallbackHtml = await fetchHtml(
       `https://x.com/i/web/status/${submittedIdentity.id}`,
       requestSignal,
@@ -1389,12 +1606,16 @@ async function resolveTwitterPost(sourceUrl: URL, requestSignal?: AbortSignal) {
     if (fallbackHtml.length > html.length) html = fallbackHtml;
   }
 
-  let media = extractTwitterMedia(html, submittedIdentity.id);
-  const quotedPostId = getQuotedTwitterPostId(html, submittedIdentity.id);
-  if (!media.length && quotedPostId) {
-    media = extractTwitterMedia(html, quotedPostId);
+  let media = syndication.media;
+  if (!media.length) {
+    media = extractTwitterMedia(html, submittedIdentity.id);
+    const quotedPostId = getQuotedTwitterPostId(html, submittedIdentity.id);
+    if (!media.length && quotedPostId) {
+      media = extractTwitterMedia(html, quotedPostId);
+    }
   }
-  const sourceUsername = getTwitterUsername(html, submittedIdentity.username) ?? "x";
+  const sourceUsername =
+    getTwitterUsername(html, submittedIdentity.username ?? syndication.username) ?? "x";
   const canonicalUrl = getTwitterCanonicalUrl(html, {
     ...submittedIdentity,
     username: sourceUsername,
@@ -1403,7 +1624,7 @@ async function resolveTwitterPost(sourceUrl: URL, requestSignal?: AbortSignal) {
     `https://platform.twitter.com/embed/Tweet.html?id=${submittedIdentity.id}&theme=light&dnt=true`;
 
   if (!media.length) {
-    return jsonResponse({
+    return embedOnlyResponse({
       ok: true,
       status: "embed-only",
       platform: "twitter",
@@ -1414,7 +1635,7 @@ async function resolveTwitterPost(sourceUrl: URL, requestSignal?: AbortSignal) {
       sourceId: submittedIdentity.id,
       media: [],
       message: "X did not expose downloadable media for this public post.",
-    }, { browserTtl: 15, cdnTtl: 30 });
+    });
   }
 
   return jsonResponse({
@@ -1430,131 +1651,179 @@ async function resolveTwitterPost(sourceUrl: URL, requestSignal?: AbortSignal) {
   }, { browserTtl: 60, cdnTtl: 300 });
 }
 
-export async function GET(request: Request) {
+async function resolveInstagramPost(sourceUrl: URL, requestSignal?: AbortSignal) {
+  sourceUrl.search = "";
+  sourceUrl.hash = "";
+
+  const canonicalUrl = `https://www.instagram.com${getPostPath(sourceUrl)}`;
+  const embedUrl = getEmbedUrl(sourceUrl);
+  const kind = getPostKind(sourceUrl.pathname);
+  const shortcode = sourceUrl.pathname.split("/").filter(Boolean).pop();
+  const needsEmbed = (media: MediaItem[]) =>
+    !media.length ||
+    (["reel", "video"].includes(kind) && !media.some((item) => item.type === "video"));
+
+  // The post page and the public embed are fetched in parallel for posts:
+  // waiting for one to fail before starting the other used to double the
+  // latency of every rate-limited request.
+  const [pageHtml, prefetchedEmbedHtml] = await Promise.all([
+    fetchHtml(getPageFetchUrl(sourceUrl), requestSignal),
+    kind === "story" ? Promise.resolve("") : fetchHtml(embedUrl, requestSignal),
+  ]);
+  let html = pageHtml;
+  let extractedMedia = extractMedia(pageHtml, shortcode);
+
+  if (kind === "story") {
+    const storyMedia = await fetchStoryMedia(sourceUrl, pageHtml, requestSignal);
+    if (storyMedia.length) extractedMedia = storyMedia;
+  }
+
+  if (kind !== "story" && needsEmbed(extractedMedia)) {
+    html = `${pageHtml}\n${prefetchedEmbedHtml}`;
+    extractedMedia = extractMedia(html, shortcode);
+  }
+
+  const caption = extractMeta(html, "og:description");
+  const discoveredCanonical = extractCanonical(html);
+  let resolvedCanonical = discoveredCanonical ?? canonicalUrl;
+
   try {
-    const requestUrl = new URL(request.url);
-    const input = requestUrl.searchParams.get("url")?.trim();
-    if (!input) {
-      return jsonResponse(
-        { error: "Paste a media link first." },
-        { status: 400 },
-      );
-    }
+    const discoveredKind = getPostKind(new URL(resolvedCanonical, sourceUrl).pathname);
+    if (kind !== "link" && discoveredKind === "link") resolvedCanonical = canonicalUrl;
+  } catch {
+    resolvedCanonical = canonicalUrl;
+  }
 
-    const sourceUrl = new URL(input);
-    const sourceHost = sourceUrl.hostname.toLowerCase();
-    if (TWITTER_SOURCE_HOSTS.has(sourceHost)) {
-      sourceUrl.search = "";
-      sourceUrl.hash = "";
-      return resolveTwitterPost(sourceUrl, request.signal);
-    }
+  let resolvedKind = kind;
 
-    if (!INSTAGRAM_SOURCE_HOSTS.has(sourceHost)) {
-      if (!isSafeGenericUrl(sourceUrl.toString())) {
-        return jsonResponse(
-          { error: "Use a public http or https link." },
-          { status: 422 },
-        );
-      }
-      return resolveGenericPage(sourceUrl, request.signal);
-    }
+  try {
+    resolvedKind = getPostKind(new URL(resolvedCanonical, sourceUrl).pathname);
+  } catch {
+    // Keep the kind inferred from the submitted URL when canonical parsing fails.
+  }
 
-    sourceUrl.search = "";
-    sourceUrl.hash = "";
+  const resolvedEmbedUrl = getEmbedUrl(new URL(resolvedCanonical, sourceUrl));
+  const identity = getSourceIdentity(
+    resolvedCanonical,
+    extractUsername(html, caption),
+    shortcode,
+  );
+  const endpointMedia = extractedMedia.length
+    ? []
+    : await fetchCarouselMedia(sourceUrl, requestSignal);
+  let media = extractedMedia.length
+    ? ["reel", "video"].includes(resolvedKind)
+      ? extractedMedia.filter((item) => item.type === "video")
+      : extractedMedia
+    : endpointMedia;
 
-    const canonicalUrl = `https://www.instagram.com${getPostPath(sourceUrl)}`;
-    const embedUrl = getEmbedUrl(sourceUrl);
-    const kind = getPostKind(sourceUrl.pathname);
-    const shortcode = sourceUrl.pathname.split("/").filter(Boolean).pop();
-    const pageHtml = await fetchHtml(getPageFetchUrl(sourceUrl), request.signal);
-    let html = pageHtml;
-    let extractedMedia = extractMedia(pageHtml, shortcode);
-
-    if (kind === "story") {
-      const storyMedia = await fetchStoryMedia(sourceUrl, pageHtml, request.signal);
-      if (storyMedia.length) extractedMedia = storyMedia;
-    }
-
-    if (
-      kind !== "story" &&
-      (!extractedMedia.length ||
-        (["reel", "video"].includes(kind) &&
-          !extractedMedia.some((item) => item.type === "video")))
-    ) {
-      const embedHtml = await fetchHtml(embedUrl, request.signal);
-      html = `${pageHtml}\n${embedHtml}`;
-      extractedMedia = extractMedia(html, shortcode);
-    }
-
-    const caption = extractMeta(html, "og:description");
-    const discoveredCanonical = extractCanonical(html);
-    let resolvedCanonical = discoveredCanonical ?? canonicalUrl;
-
-    try {
-      const discoveredKind = getPostKind(new URL(resolvedCanonical, sourceUrl).pathname);
-      if (kind !== "link" && discoveredKind === "link") resolvedCanonical = canonicalUrl;
-    } catch {
-      resolvedCanonical = canonicalUrl;
-    }
-
-    let resolvedKind = kind;
-
-    try {
-      resolvedKind = getPostKind(new URL(resolvedCanonical, sourceUrl).pathname);
-    } catch {
-      // Keep the kind inferred from the submitted URL when canonical parsing fails.
-    }
-
-    const resolvedEmbedUrl = getEmbedUrl(new URL(resolvedCanonical, sourceUrl));
-    const identity = getSourceIdentity(
-      resolvedCanonical,
-      extractUsername(html, caption),
-      shortcode,
+  // A single video without a cover gets the page's og:image, which is the
+  // reel's cover frame. Clients that only take images can import that still.
+  const videoCount = media.filter((item) => item.type === "video").length;
+  const ogImage = extractMeta(html, "og:image");
+  const coverUrl = ogImage && isPostMediaUrl(cleanValue(ogImage)) ? cleanValue(ogImage) : undefined;
+  if (videoCount === 1 && coverUrl) {
+    media = media.map((item) =>
+      item.type === "video" && !item.thumbnailUrl ? { ...item, thumbnailUrl: coverUrl } : item,
     );
-    const endpointMedia = extractedMedia.length
-      ? []
-      : await fetchCarouselMedia(sourceUrl, request.signal);
-    const media = extractedMedia.length
-      ? ["reel", "video"].includes(resolvedKind)
-        ? extractedMedia.filter((item) => item.type === "video")
-        : extractedMedia
-      : endpointMedia;
+  }
 
-    if (!media.length) {
-      return jsonResponse({
-        ok: true,
-        status: "embed-only",
-        platform: "instagram",
-        kind: resolvedKind,
-        canonicalUrl: resolvedCanonical,
-        embedUrl: resolvedEmbedUrl,
-        ...identity,
-        media: [],
-        message:
-          resolvedKind === "story"
-            ? "Instagram did not expose an active public story for this account."
-            : "Instagram did not expose a direct media URL to this request. The public embed is still available below.",
-      }, resolvedKind === "story"
-        ? { browserTtl: 0, cdnTtl: 10 }
-        : { browserTtl: 15, cdnTtl: 30 });
-    }
-
-    return jsonResponse({
+  if (!media.length) {
+    return embedOnlyResponse({
       ok: true,
-      status: "ready",
+      status: "embed-only",
       platform: "instagram",
       kind: resolvedKind,
       canonicalUrl: resolvedCanonical,
       embedUrl: resolvedEmbedUrl,
       ...identity,
-      media,
-    }, resolvedKind === "story"
-      ? { browserTtl: 0, cdnTtl: 10 }
-      : { browserTtl: 60, cdnTtl: 300 });
+      media: [],
+      message:
+        resolvedKind === "story"
+          ? "Instagram did not expose an active public story for this account."
+          : "Instagram did not expose a direct media URL to this request. The public embed is still available below.",
+    });
+  }
+
+  return jsonResponse({
+    ok: true,
+    status: "ready",
+    platform: "instagram",
+    kind: resolvedKind,
+    canonicalUrl: resolvedCanonical,
+    embedUrl: resolvedEmbedUrl,
+    ...identity,
+    media,
+  }, resolvedKind === "story"
+    ? { browserTtl: 0, cdnTtl: 10 }
+    : { browserTtl: 60, cdnTtl: 300 });
+}
+
+async function resolveSource(
+  sourceUrl: URL,
+  requestSignal: AbortSignal,
+  depth = 0,
+): Promise<Response> {
+  const sourceHost = sourceUrl.hostname.toLowerCase();
+
+  if (SHORT_LINK_HOSTS.has(sourceHost) && depth < 2) {
+    const expanded = await readRedirectTarget(sourceUrl.toString(), requestSignal);
+    if (expanded && (expanded.protocol === "https:" || expanded.protocol === "http:")) {
+      return resolveSource(expanded, requestSignal, depth + 1);
+    }
+  }
+
+  if (TWITTER_SOURCE_HOSTS.has(sourceHost)) {
+    sourceUrl.search = "";
+    sourceUrl.hash = "";
+    return resolveTwitterPost(sourceUrl, requestSignal);
+  }
+
+  if (INSTAGRAM_SOURCE_HOSTS.has(sourceHost)) {
+    const expanded = await expandInstagramShareUrl(sourceUrl, requestSignal);
+    return resolveInstagramPost(expanded, requestSignal);
+  }
+
+  if (!isSafeGenericUrl(sourceUrl.toString())) {
+    return jsonResponse(
+      { error: "Use a public http or https link." },
+      { status: 422 },
+    );
+  }
+  return resolveGenericPage(sourceUrl, requestSignal);
+}
+
+export async function GET(request: Request) {
+  const requestUrl = new URL(request.url);
+  const input = requestUrl.searchParams.get("url")?.trim();
+  if (!input) {
+    return jsonResponse(
+      { error: "Paste a media link first." },
+      { status: 400 },
+    );
+  }
+
+  let sourceUrl: URL;
+  try {
+    sourceUrl = new URL(input);
   } catch {
     return jsonResponse(
       { error: "That does not look like a valid Instagram or X link." },
       { status: 422 },
     );
+  }
+
+  const deadline = createRequestDeadline(request.signal);
+  try {
+    return await resolveSource(sourceUrl, deadline.signal);
+  } catch {
+    // A parser bug or unexpected upstream shape is a server fault, not a bad
+    // link. A 5xx with CORS headers lets the client retry and explain it.
+    return jsonResponse(
+      { error: "The link reader hit an unexpected error. Try again." },
+      { status: 500 },
+    );
+  } finally {
+    deadline.cleanup();
   }
 }
