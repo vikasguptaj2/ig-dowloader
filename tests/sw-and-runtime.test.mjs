@@ -38,7 +38,6 @@ async function loadServiceWorkerHarness({ fetchImpl } = {}) {
     Headers,
     Response,
     Request,
-    MessageChannel,
     setTimeout,
     Promise,
     caches: {
@@ -154,7 +153,7 @@ test("service worker uses network-first for production JS chunks and avoids HTML
   returnHtml = true;
   const htmlRes = makeFetchEvent(chunkUrl, { destination: "script" });
   onFetch(htmlRes.event);
-  await htmlRes.getResponse();
+  await (await htmlRes.getResponse()).text();
 
   // Offline fallback returns the valid cached JS ("v2"), not the poisoned HTML
   returnHtml = false;
@@ -200,15 +199,28 @@ test("service worker migrates outdated shell caches and preserves video device-d
 
   // Capability message still responds with downflow-device-download-v1
   const channel = new MessageChannel();
-  const capPromise = new Promise((resolve) => {
-    channel.port1.onmessage = (e) => resolve(e.data);
-  });
-  harness.listeners.get("message")({
-    data: { type: "device-download-capability" },
-    ports: [channel.port2],
-  });
-  const cap = await capPromise;
-  assert.equal(cap.capability, "downflow-device-download-v1");
+  let timeoutId;
+  try {
+    const capPromise = new Promise((resolve, reject) => {
+      timeoutId = setTimeout(
+        () => reject(new Error("Timed out waiting for service worker capability message")),
+        1000,
+      );
+      channel.port1.onmessage = (e) => resolve(e.data);
+    });
+    harness.listeners.get("message")({
+      data: { type: "device-download-capability" },
+      ports: [channel.port2],
+    });
+    const cap = await capPromise;
+    assert.deepEqual(cap, {
+      capability: "downflow-device-download-v1",
+    });
+  } finally {
+    clearTimeout(timeoutId);
+    channel.port1.close();
+    channel.port2.close();
+  }
 
   // Device download route still streams video as attachment
   const dl = makeFetchEvent(
@@ -223,12 +235,15 @@ test("service worker migrates outdated shell caches and preserves video device-d
   assert.equal(await dlRes.text(), "video-bytes");
 });
 
-test("app/page.tsx and next.config.ts prevent dev SW registration and stale sw.js caching", async () => {
-  const [pageTsx, nextConfigTs] = await Promise.all([
+test("app/layout.tsx, app/page.tsx, and next.config.ts prevent dev SW registration and stale sw.js caching", async () => {
+  const [layoutTsx, pageTsx, nextConfigTs] = await Promise.all([
+    fs.readFile(path.join(PROJECT_ROOT, "app/layout.tsx"), "utf8"),
     fs.readFile(path.join(PROJECT_ROOT, "app/page.tsx"), "utf8"),
     fs.readFile(path.join(PROJECT_ROOT, "next.config.ts"), "utf8"),
   ]);
 
+  assert.match(layoutTsx, /process\.env\.NODE_ENV !== "production"/);
+  assert.match(layoutTsx, /unregister/);
   assert.match(pageTsx, /process\.env\.NODE_ENV !== "production"/);
   assert.match(pageTsx, /registration\.unregister\(\)/);
   assert.match(pageTsx, /updateViaCache:\s*"none"/);

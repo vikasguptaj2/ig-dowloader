@@ -215,7 +215,29 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith("/api/")) return;
 
-  if (isDevelopmentOrDynamicAsset(request, url)) return;
+  if (isDevelopmentOrDynamicAsset(request, url)) {
+    if (
+      url.pathname.startsWith("/_next/webpack-hmr") ||
+      url.pathname.startsWith("/__nextjs") ||
+      url.pathname.startsWith("/_next/static/development/") ||
+      /turbopack|\.hot-update\./i.test(url.pathname)
+    ) {
+      void caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) =>
+                LEGACY_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix)),
+              )
+              .map((key) => caches.delete(key)),
+          ),
+        )
+        .then(() => self.registration?.unregister?.())
+        .catch(() => undefined);
+    }
+    return;
+  }
 
   if (request.mode === "navigate") {
     event.respondWith(networkFirst(request, url, "/"));
