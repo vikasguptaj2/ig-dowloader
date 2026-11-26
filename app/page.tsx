@@ -687,7 +687,38 @@ export default function Home() {
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
 
-    void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
+    // Never leave a service worker or shell cache active during development,
+    // or Turbopack HMR chunks can be served stale and trigger ChunkLoadError.
+    if (process.env.NODE_ENV !== "production") {
+      void (async () => {
+        try {
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(
+            registrations.map((registration) => registration.unregister()),
+          );
+          if ("caches" in window) {
+            const keys = await caches.keys();
+            await Promise.all(
+              keys
+                .filter(
+                  (key) =>
+                    key.startsWith("download-images-shell-") ||
+                    key.startsWith("downflow-shell-"),
+                )
+                .map((key) => caches.delete(key)),
+            );
+          }
+        } catch {
+          // Ignore cleanup errors when storage or service workers are restricted.
+        }
+      })();
+      return;
+    }
+
+    void navigator.serviceWorker
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then((registration) => registration.update().catch(() => undefined))
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {

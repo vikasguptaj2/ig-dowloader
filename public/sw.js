@@ -1,4 +1,5 @@
-const SHELL_CACHE = "download-images-shell-v9";
+const SHELL_CACHE = "downflow-shell-v10";
+const LEGACY_CACHE_PREFIXES = ["download-images-shell-", "downflow-shell-"];
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
 const DEVICE_DOWNLOAD_CAPABILITY = "downflow-device-download-v1";
 const STREAMABLE_VIDEO_HOSTS = ["video.twimg.com"];
@@ -27,7 +28,11 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith("download-images-shell-") && key !== SHELL_CACHE)
+            .filter(
+              (key) =>
+                key !== SHELL_CACHE &&
+                LEGACY_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix)),
+            )
             .map((key) => caches.delete(key)),
         ),
       )
@@ -55,6 +60,47 @@ function isStreamableVideoSource(sourceUrl) {
     hostname.endsWith(".cdninstagram.com") ||
     hostname.endsWith(".fbcdn.net")
   );
+}
+
+function isDevelopmentOrDynamicAsset(request, url) {
+  const path = url.pathname;
+  if (
+    path.startsWith("/_next/webpack-hmr") ||
+    path.startsWith("/__nextjs") ||
+    path.startsWith("/_next/static/development/") ||
+    /hmr|turbopack|\.hot-update\.|\[|%5b/i.test(path)
+  ) {
+    return true;
+  }
+
+  if (url.searchParams.has("_rsc") || url.searchParams.has("rsc")) {
+    return true;
+  }
+
+  const accept = request.headers?.get?.("accept") ?? "";
+  if (accept.includes("text/event-stream")) {
+    return true;
+  }
+
+  return Boolean(
+    request.headers?.has?.("rsc") || request.headers?.has?.("next-router-state-tree"),
+  );
+}
+
+function isCacheableResponse(request, url, response) {
+  if (!response || !response.ok || response.type !== "basic") return false;
+
+  const contentType = (response.headers?.get?.("content-type") ?? "").toLowerCase();
+  const isCodeAsset =
+    url.pathname.startsWith("/_next/static/") ||
+    ["script", "style"].includes(request.destination);
+
+  // Never poison JS/CSS cache slots with HTML fallback or error pages.
+  if (isCodeAsset && contentType.includes("text/html")) {
+    return false;
+  }
+
+  return true;
 }
 
 async function fetchDownloadSource(sourceUrl, range) {
@@ -127,24 +173,24 @@ async function streamDeviceDownload(request, requestUrl) {
   }
 }
 
-async function cacheFirst(request) {
+async function cacheFirst(request, url) {
   const cache = await caches.open(SHELL_CACHE);
   const cached = await cache.match(request);
   if (cached) return cached;
 
   const response = await fetch(request);
-  if (response.ok && response.type === "basic") {
+  if (isCacheableResponse(request, url, response)) {
     await cache.put(request, response.clone());
   }
   return response;
 }
 
-async function networkFirst(request, cacheKey = request) {
+async function networkFirst(request, url, cacheKey = request) {
   const cache = await caches.open(SHELL_CACHE);
 
   try {
     const response = await fetch(request);
-    if (response.ok && response.type === "basic") {
+    if (isCacheableResponse(request, url, response)) {
       await cache.put(cacheKey, response.clone());
     }
     return response;
@@ -169,16 +215,25 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith("/api/")) return;
 
+  if (isDevelopmentOrDynamicAsset(request, url)) return;
+
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request, "/"));
+    event.respondWith(networkFirst(request, url, "/"));
     return;
   }
 
   if (
     url.pathname.startsWith("/_next/static/") ||
-    ["font", "image", "script", "style"].includes(request.destination) ||
+    ["script", "style"].includes(request.destination)
+  ) {
+    event.respondWith(networkFirst(request, url));
+    return;
+  }
+
+  if (
+    ["font", "image"].includes(request.destination) ||
     APP_SHELL.includes(url.pathname)
   ) {
-    event.respondWith(cacheFirst(request));
+    event.respondWith(cacheFirst(request, url));
   }
 });
