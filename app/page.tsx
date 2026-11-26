@@ -8,18 +8,22 @@ import {
   useRef,
   useState,
 } from "react";
+import InstagramMetadataPanel from "./instagram-metadata-panel";
+import type { InstagramMetadata } from "./api/resolve/instagram-metadata";
 
 type MediaItem = {
   type: "image" | "video";
   url: string;
   previewUrl?: string;
   thumbnailUrl?: string;
+  fileSizeBytes?: number;
+  expiresAt?: string;
 };
 
 type ResolveResult = {
   ok: boolean;
   status: "ready" | "embed-only";
-  platform: "instagram" | "twitter";
+  platform: "instagram" | "twitter" | "generic";
   kind: string;
   canonicalUrl: string;
   embedUrl: string;
@@ -29,7 +33,9 @@ type ResolveResult = {
   title?: string;
   media: MediaItem[];
   message?: string;
-};
+  errorCode?: string;
+  retryable?: boolean;
+} & Partial<InstagramMetadata>;
 
 type DownloadSource = Pick<
   ResolveResult,
@@ -68,6 +74,7 @@ type BeforeInstallPromptEvent = Event & {
 const SUPPORTED_HOSTS = new Set([
   "instagram.com",
   "www.instagram.com",
+  "m.instagram.com",
   "instagr.am",
   "www.instagr.am",
   "x.com",
@@ -79,7 +86,8 @@ const SUPPORTED_HOSTS = new Set([
 ]);
 const AUTO_DOWNLOAD_STORAGE_KEY = "downflow:auto-download";
 const INSTALL_COMPLETED_STORAGE_KEY = "downflow:install-completed";
-const RESOLVE_CACHE_STORAGE_KEY = "downflow:resolve-cache:v2";
+const LEGACY_RESOLVE_CACHE_STORAGE_KEY = "downflow:resolve-cache:v2";
+const RESOLVE_CACHE_STORAGE_KEY = "downflow:resolve-cache:v3-instaops";
 const RESOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const RESOLVE_CACHE_MAX_ENTRIES = 8;
 const DEVICE_DOWNLOAD_PATH = "/__device-download";
@@ -196,8 +204,20 @@ function isStoryUrl(value: string) {
   }
 }
 
+function isClientMediaUrlExpired(value: string) {
+  try {
+    const oe = new URL(value).searchParams.get("oe")?.trim();
+    if (!oe || !/^[0-9a-f]{6,12}$/i.test(oe)) return false;
+    const seconds = Number.parseInt(oe, 16);
+    return Number.isSafeInteger(seconds) && seconds * 1000 <= Date.now() + 30_000;
+  } catch {
+    return false;
+  }
+}
+
 function readResolveCache() {
   try {
+    window.localStorage.removeItem(LEGACY_RESOLVE_CACHE_STORAGE_KEY);
     const parsed = JSON.parse(window.localStorage.getItem(RESOLVE_CACHE_STORAGE_KEY) ?? "[]");
     return Array.isArray(parsed) ? (parsed as ResolveCacheEntry[]) : [];
   } catch {
@@ -215,7 +235,9 @@ function getCachedResolveResult(url: string) {
       typeof entry?.savedAt === "number" &&
       now - entry.savedAt < RESOLVE_CACHE_TTL_MS &&
       entry.result?.status === "ready" &&
-      Array.isArray(entry.result.media),
+      Array.isArray(entry.result.media) &&
+      (entry.result.platform !== "instagram" || typeof entry.result.captionStatus === "string") &&
+      !entry.result.media.some((item) => isClientMediaUrlExpired(item.url)),
   );
   const match = entries.find((entry) => entry.url === url);
 
@@ -809,7 +831,11 @@ export default function Home() {
         return true;
       } catch {
         if (!isBatch) releaseShareWakeLock();
-        setDownloadMessage("The browser blocked this download. Keep the app open and try again.");
+        setDownloadMessage(
+          isClientMediaUrlExpired(media.url)
+            ? "This signed media URL has expired. Refresh or re-paste the link to fetch a fresh URL."
+            : "The browser blocked this download. Keep the app open and try again.",
+        );
         setItemDownloadProgress((previous) => {
           const next = { ...previous };
           delete next[index];
@@ -1155,8 +1181,13 @@ export default function Home() {
     return () => window.removeEventListener("keydown", handleKeyboardShortcut);
   }, [clearAll, queueDownloads, downloadProgress?.phase, handlePaste, result, url, viewState]);
 
-  const detectedPlatform = result?.platform ?? detectPlatform(url);
+  const detectedPlatform = result?.platform === "instagram" || result?.platform === "twitter"
+    ? result.platform
+    : detectPlatform(url);
   const hasWorkspace = ["loading", "success", "embed-only"].includes(viewState);
+  const showInstagramMetadata =
+    (viewState === "success" || viewState === "embed-only") &&
+    result?.platform === "instagram";
   const isDownloading =
     downloadProgress?.phase === "downloading" || downloadProgress?.phase === "preparing";
   const sourceName = result?.sourceUsername
@@ -1185,7 +1216,7 @@ export default function Home() {
 
   return (
     <main
-      className={`site-frame is-${viewState} ${hasWorkspace ? "has-workspace" : "is-idle-layout"}`}
+      className={`site-frame is-${viewState} ${hasWorkspace ? "has-workspace" : "is-idle-layout"} ${showInstagramMetadata ? "has-instagram-metadata" : ""}`}
     >
       <nav className="topbar" aria-label="Primary">
         <button
@@ -1295,7 +1326,7 @@ export default function Home() {
       </section>
 
       <section
-        className={`workspace-section ${hasWorkspace ? "" : "is-empty"}`}
+        className={`workspace-section ${hasWorkspace ? "" : "is-empty"} ${showInstagramMetadata ? "has-instagram-metadata" : ""}`}
         aria-live="polite"
       >
         {result?.media.length ? (
@@ -1339,6 +1370,9 @@ export default function Home() {
           <p className="share-complete-note" role="status">
             Saved — return to {result?.platform === "twitter" ? "X" : "Instagram"}.
           </p>
+        ) : null}
+        {showInstagramMetadata && result ? (
+          <InstagramMetadataPanel key={result.canonicalUrl} result={result} />
         ) : null}
         {downloadMessage ? <p className="sr-only" role="status">{downloadMessage}</p> : null}
       </section>

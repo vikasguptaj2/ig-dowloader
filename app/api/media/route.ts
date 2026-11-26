@@ -1,3 +1,5 @@
+import { isCdnUrlExpired } from "../resolve/instagram-metadata";
+
 // Fallback image proxy for cross-origin clients such as the editor PWA.
 // Clients fetch social CDN images directly first and only come here when the
 // browser fetch fails (an edge without CORS headers, a transient network
@@ -107,6 +109,12 @@ export async function GET(request: Request) {
   if (!isAllowedImageUrl(target)) {
     return errorResponse(403, "Only Instagram and X image CDN links can be relayed.");
   }
+  if (isCdnUrlExpired(target.toString(), Date.now() - 60_000)) {
+    return errorResponse(
+      410,
+      "The signed CDN media URL has expired. Re-resolve the post to obtain a fresh URL.",
+    );
+  }
 
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -131,7 +139,11 @@ export async function GET(request: Request) {
       // Pass through statuses the client distinguishes (expired vs gone);
       // anything else is reported as a bad gateway.
       const status = [403, 404, 410, 429].includes(upstream.status) ? upstream.status : 502;
-      return errorResponse(status, `The image CDN answered HTTP ${upstream.status}.`);
+      const message =
+        upstream.status === 403 || upstream.status === 410
+          ? `The image CDN answered HTTP ${upstream.status}. Signed media URLs may have expired; re-resolve the post.`
+          : `The image CDN answered HTTP ${upstream.status}.`;
+      return errorResponse(status, message);
     }
 
     const declaredLength = Number(upstream.headers.get("content-length") ?? "");
